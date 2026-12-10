@@ -311,7 +311,9 @@ class Pagina(unittest.TestCase):
         self.conn.row_factory = sqlite3.Row
         comprar(self.conn, 1, 100, date.today() - timedelta(days=60))
         vender(self.conn, 1, 30, date.today() - timedelta(days=3))
+        import web.operaciones as operaciones
         for parche in (mock.patch.object(w, "db", return_value=w._ConexionVisita(self.conn)),
+                       mock.patch.object(operaciones, "db", return_value=w._ConexionVisita(self.conn)),
                        mock.patch.object(w, "_tablas_reposicion", False),
                        mock.patch.object(historial, "_anotar_visita")):
             parche.start()
@@ -346,6 +348,31 @@ class Pagina(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertEqual(stock(self.conn, 1), antes + 24)
         self.assertEqual(self.conn.execute("SELECT estado FROM pedidos").fetchone()[0], "recibido")
+
+        # Editar la compra completa: corregir la cantidad y agregar otro producto
+        compra_id = self.conn.execute("SELECT MAX(id) FROM purchases").fetchone()[0]
+        html = self.cliente.get(f"/compra/{compra_id}").get_data(as_text=True)
+        self.assertIn("Editar compra", html)
+        self.assertIn('"flete": "70000"', html)
+        self.assertIn("Eliminar la compra completa", html)
+        with self.cliente.session_transaction() as sesion:
+            codigo = sesion["compra_codigo"]
+        lote["lineas"] = [{"id": 1, "nombre": "Mayonesa Mavesa", "q": "20", "costo": "14200"},
+                          {"id": 2, "nombre": "Otro", "q": "3", "costo": "1000"}]
+        antes2 = stock(self.conn, 2)
+        r = self.cliente.post(f"/compra/{compra_id}", data={"csrf": "c", "codigo": codigo,
+                                                            "borrador": json.dumps(lote)})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual((stock(self.conn, 1), stock(self.conn, 2)), (antes + 20, antes2 + 3))
+        lote_id = self.conn.execute("SELECT lote_id FROM purchases WHERE id = ?", (compra_id,)).fetchone()[0]
+        self.assertEqual(self.conn.execute("SELECT COUNT(*), SUM(shipping) FROM purchases WHERE lote_id = ?",
+                                           (lote_id,)).fetchone()[:], (2, 70000))
+        html = self.cliente.get("/compras").get_data(as_text=True)
+        self.assertIn("Flete", html)
+
+        r = self.cliente.post(f"/compra/{compra_id}/eliminar", data={"csrf": "c"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual((stock(self.conn, 1), stock(self.conn, 2)), (antes, antes2))
 
     def test_conteo_a_ciegas_y_resultado(self):
         html = self.cliente.get("/conteo").get_data(as_text=True)

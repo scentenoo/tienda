@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from flask import g, render_template, request, session, template_rendered
 
 from servicios import catalogo as reglas_catalogo
+from servicios.compras import compras_del_lote
 from web.app import (_dia_largo, _leer_decimal, _leer_monto, app, cantidad, db, fecha,
                      pesos, requiere_gastos, requiere_ingreso)
 
@@ -107,15 +108,24 @@ def _foto_producto(conn, i):
 
 
 def _foto_compra(conn, i):
-    c = conn.execute("""
-        SELECT pu.date, pu.total, pu.iva, pu.shipping, pu.invoice_number, pd.quantity,
+    """La compra completa: todos los productos de su lote."""
+    compras = compras_del_lote(conn, i)
+    if not compras:
+        return None
+    filas = conn.execute(f"""
+        SELECT pu.date, pu.iva, pu.shipping, pu.invoice_number, pd.quantity, pd.unit_price,
                COALESCE(p.name, 'Producto') AS producto
           FROM purchases pu LEFT JOIN purchase_details pd ON pd.purchase_id = pu.id
-          LEFT JOIN products p ON p.id = pd.product_id WHERE pu.id = ?""", (i,)).fetchone()
-    return c and {"Compra": f"#{i} del {fecha(c['date'], False)}",
-                  "Producto": f"{cantidad(c['quantity'])} × {c['producto']}",
-                  "Total": pesos(c["total"]), "IVA": pesos(c["iva"]), "Flete": pesos(c["shipping"]),
-                  "Factura": c["invoice_number"] or ""}
+          LEFT JOIN products p ON p.id = pd.product_id
+         WHERE pu.id IN ({', '.join('?' * len(compras))}) ORDER BY pu.id""", tuple(compras)).fetchall()
+    total = conn.execute(f"SELECT SUM(total) FROM purchases WHERE id IN ({', '.join('?' * len(compras))})",
+                         tuple(compras)).fetchone()[0]
+    return {"Compra": f"#{i} del {fecha(filas[0]['date'], False)}",
+            "Productos": "; ".join(f"{cantidad(f['quantity'])} × {f['producto']} a {pesos(f['unit_price'])}"
+                                   for f in filas if f["quantity"] is not None),
+            "Total": pesos(total), "IVA": pesos(sum(f["iva"] or 0 for f in filas)),
+            "Flete": pesos(sum(f["shipping"] or 0 for f in filas)),
+            "Factura": filas[0]["invoice_number"] or ""}
 
 
 def _foto_perdida(conn, i):
@@ -370,7 +380,7 @@ def _accion(conn, plantillas, resp):
         return ("borrado" if conn.guardo else "fallido",
                 f"Eliminó el producto {(antes or {}).get('Nombre', '')}", _como_texto(antes),
                 resultado if conn.guardo else "No se eliminó (se ha usado en ventas o compras)")
-    if ep == "compra_nueva":
+    if ep in ("compra_nueva", "compra"):
         try:
             lote = json.loads(f.get("borrador") or "{}")
         except ValueError:
@@ -386,15 +396,13 @@ def _accion(conn, plantillas, resp):
                 lineas.append(f"{etiqueta}: {pesos(_leer_monto(str(lote.get(clave))))}")
         if lote.get("factura"):
             lineas.append(f"Factura: {lote['factura']}")
+        if ep == "compra":
+            despues = _foto_compra(conn, _id("purchase_id")) if conn.guardo else None
+            return ("cambio" if conn.guardo else "fallido", f"Editó la compra #{_id('purchase_id')}",
+                    _cambios(antes, despues) if conn.guardo else "\n".join(lineas), resultado)
         n = len(lote.get("lineas", []))
         return ("nuevo" if conn.guardo else "fallido",
                 f"Registró una compra de {n} producto{'s' if n != 1 else ''}", "\n".join(lineas), resultado)
-    if ep == "compra":
-        despues = _foto_compra(conn, _id("purchase_id")) if conn.guardo else None
-        return ("cambio" if conn.guardo else "fallido", f"Editó la compra #{_id('purchase_id')}",
-                _cambios(antes, despues) if conn.guardo else _escrito(
-                    ("total", "Total"), ("iva", "IVA"), ("flete", "Flete"), ("factura", "Factura")),
-                resultado)
     if ep == "compra_eliminar":
         return ("borrado" if conn.guardo else "fallido", f"Eliminó la compra #{_id('purchase_id')}",
                 _como_texto(antes), resultado)

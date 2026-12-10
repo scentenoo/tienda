@@ -1,9 +1,16 @@
 {% extends "base.html" %}
-{% block titulo %}Nueva compra · Charcutería HYE{% endblock %}
+{% block titulo %}{% if editar %}Editar compra{% else %}Nueva compra{% endif %} · Charcutería HYE{% endblock %}
 {% block contenido %}
+{% if editar %}
+<a class="volver" href="{{ url_for('compras', mes=editar['fecha'][:7]) }}">‹ Compras</a>
+<h1>Editar compra</h1>
+<p class="sub">Del {{ editar['fecha']|fecha }}. Toque un producto para cambiar su cantidad o costo, quítelo
+  con la × o agregue lo que falte. Al guardar, el stock se ajusta solo.</p>
+{% else %}
 <a class="volver" href="{{ url_for('compras') }}">‹ Compras</a>
 <h1>Nueva compra</h1>
 <p class="sub">Arme el lote con todo lo que llegó en la misma factura.</p>
+{% endif %}
 {% if de_pedido %}
 <div class="exito">Viene armada con el pedido a {{ de_pedido['nombre_grupo'] }}. Revise que las cantidades y los
   costos sean los que llegaron, agregue el flete y guárdela.</div>
@@ -62,14 +69,21 @@
     <input type="hidden" name="csrf" value="{{ csrf() }}">
     <input type="hidden" name="codigo" value="{{ codigo }}">
     <input type="hidden" name="borrador" id="borrador">
-    <button class="boton" id="guardar" disabled>Guardar compra</button>
+    <button class="boton" id="guardar" disabled>{% if editar %}Guardar cambios{% else %}Guardar compra{% endif %}</button>
   </form>
 </div>
+
+{% if editar %}
+<form method="post" action="{{ url_for('compra_eliminar', purchase_id=editar['id']) }}" id="eliminar" style="margin-top:56px">
+  <input type="hidden" name="csrf" value="{{ csrf() }}">
+  <button class="boton secundario" style="width:100%; color: var(--alerta)">Eliminar la compra completa</button>
+</form>
+{% endif %}
 
 <style>
 .resultados:empty { display: none; }
 .resultados { margin-top: 6px; }
-.resultados .fila { cursor: pointer; }
+.resultados .fila, #lote .izq { cursor: pointer; }
 .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .quitar { background: none; border: 0; color: var(--alerta); font-size: 1.3rem; padding: 0 0 0 10px; cursor: pointer; }
 .pie-venta { position: sticky; bottom: 0; display: flex; justify-content: space-between; align-items: center;
@@ -81,7 +95,7 @@
 <script>
 var PRODUCTOS = {{ productos|safe }};
 var lote = {{ borrador|safe }} || { factura: "", iva: "", flete: "", lineas: [] };
-var elegido = null;
+var elegido = null, editando = null;   // editando: n° de la línea que se corrige
 
 function $(id) { return document.getElementById(id); }
 function pesos(v) { return "$" + Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, "."); }
@@ -110,21 +124,27 @@ $("resultados").addEventListener("click", function (e) {
   var f = e.target.closest("[data-id],[data-nuevo]"); if (!f) return;
   elegido = f.dataset.nuevo ? { nuevo: true, n: $("buscar").value.trim(), c: 0 }
                             : PRODUCTOS.find(function (p) { return p.id === +f.dataset.id; });
+  editando = null;
+  abrir("", elegido.c ? String(Math.round(elegido.c)) : "", "");
+});
+function abrir(q, costo, venta) {
   $("agNombre").textContent = elegido.n;
   $("agNuevo").hidden = !elegido.nuevo;
-  $("agCantidad").value = ""; $("agVenta").value = "";
-  $("agCosto").value = elegido.c ? String(Math.round(elegido.c)) : ""; formatear($("agCosto"));
-  $("agError").hidden = true; $("agSubtotal").textContent = "";
+  $("agCantidad").value = q; $("agVenta").value = venta; formatear($("agVenta"));
+  $("agCosto").value = costo; formatear($("agCosto"));
+  $("agError").hidden = true; subtotal();
+  $("agOk").textContent = editando === null ? "Agregar" : "Guardar";
   $("agregar").hidden = false; $("resultados").innerHTML = ""; $("buscar").value = "";
+  $("agregar").scrollIntoView({ block: "center" });
   $("agCantidad").focus();
-});
+}
 function subtotal() {
   var s = num($("agCantidad").value) * dinero($("agCosto").value);
   $("agSubtotal").textContent = s > 0 ? "Subtotal: " + pesos(s) : "";
 }
 $("agCantidad").addEventListener("input", subtotal);
 $("agCosto").addEventListener("input", subtotal);
-$("agCancelar").addEventListener("click", function () { $("agregar").hidden = true; });
+$("agCancelar").addEventListener("click", function () { $("agregar").hidden = true; editando = null; });
 $("agOk").addEventListener("click", function () {
   var q = num($("agCantidad").value), c = dinero($("agCosto").value);
   var error = q <= 0 ? "Escriba la cantidad." : c <= 0 ? "Escriba el costo por unidad."
@@ -132,6 +152,11 @@ $("agOk").addEventListener("click", function () {
   if (error) { $("agError").textContent = error; $("agError").hidden = false; return; }
   var linea = elegido.nuevo ? { nuevo: true, nombre: elegido.n, venta: String(dinero($("agVenta").value)) }
                             : { id: elegido.id, nombre: elegido.n };
+  if (editando !== null) {                 // corrigiendo una línea que ya estaba
+    Object.assign(lote.lineas[editando], { q: String(q), costo: String(c) },
+                  elegido.nuevo ? { venta: String(dinero($("agVenta").value)) } : {});
+    editando = null; $("agregar").hidden = true; pintar(); return;
+  }
   // Si el producto ya está en el lote, se suman las cantidades con el costo nuevo (como "Sumar" en el PC)
   var ya = lote.lineas.find(function (l) { return l.nombre === linea.nombre && !!l.nuevo === !!linea.nuevo; });
   if (ya) { ya.q = String(num(ya.q) + q); ya.costo = String(c); }
@@ -140,8 +165,13 @@ $("agOk").addEventListener("click", function () {
   pintar();
 });
 $("lote").addEventListener("click", function (e) {
-  var b = e.target.closest("[data-quitar]"); if (!b) return;
-  lote.lineas.splice(+b.dataset.quitar, 1); pintar();
+  var b = e.target.closest("[data-quitar]");
+  if (b) { lote.lineas.splice(+b.dataset.quitar, 1); editando = null; $("agregar").hidden = true; pintar(); return; }
+  var f = e.target.closest("[data-linea]"); if (!f) return;
+  var l = lote.lineas[+f.dataset.linea];
+  editando = +f.dataset.linea;
+  elegido = { id: l.id, n: l.nombre, nuevo: !!l.nuevo };
+  abrir(cant(num(l.q)), String(dinero(l.costo)), l.venta || "");
 });
 ["factura", "iva", "flete"].forEach(function (id) {
   $(id).addEventListener("input", function () { lote[id] = id === "factura" ? this.value : String(dinero(this.value)); pintar(); });
@@ -149,7 +179,7 @@ $("lote").addEventListener("click", function (e) {
 
 function pintar() {
   $("lote").innerHTML = lote.lineas.map(function (l, i) {
-    return '<li><div class="fila"><div class="izq"><b>' + esc(l.nombre) + (l.nuevo ? ' <span class="etiqueta fiado">nuevo</span>' : "") +
+    return '<li><div class="fila"><div class="izq" data-linea="' + i + '"><b>' + esc(l.nombre) + (l.nuevo ? ' <span class="etiqueta fiado">nuevo</span>' : "") +
       '</b><span>' + cant(num(l.q)) + " × " + pesos(dinero(l.costo)) + '</span></div><div class="der">' +
       pesos(num(l.q) * dinero(l.costo)) + '<button type="button" class="quitar" data-quitar="' + i + '">×</button></div></div></li>';
   }).join("");
@@ -161,6 +191,9 @@ function pintar() {
   $("total").textContent = pesos(sub + (+lote.iva || 0) + (+lote.flete || 0));
   $("guardar").disabled = !n;
 }
+if ($("eliminar")) $("eliminar").addEventListener("submit", function (e) {
+  if (!confirm("¿Eliminar la compra completa? Se restarán del stock las cantidades de todos sus productos.")) e.preventDefault();
+});
 $("formulario").addEventListener("submit", function () {
   $("borrador").value = JSON.stringify(lote);
   var b = $("guardar"); setTimeout(function () { b.disabled = true; b.textContent = "Guardando…"; }, 0);

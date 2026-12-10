@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from flask import abort, jsonify, redirect, render_template, request, session, url_for
 
 from servicios import catalogo as reglas_catalogo
-from servicios.compras import editar_compra, eliminar_compra, registrar_lote
+from servicios.compras import compras_del_lote, editar_lote, eliminar_lote, registrar_lote
 from servicios.gastos import (TIPOS_PERDIDA, crear_gasto, editar_gasto, eliminar_gasto,
                               eliminar_perdida, registrar_perdida)
 from servicios.inventario import (crear_producto, editar_producto, eliminar_producto,
@@ -295,15 +295,7 @@ def compra_nueva():
         return redirect(url_for("compras"))       # doble envío: ya se guardó
     try:
         # Productos nuevos del lote: se crean con su precio de venta
-        ids_nuevos = {}
-        for l in lote.get("lineas", []):
-            if l.get("nuevo") and l["nombre"] not in ids_nuevos:
-                ids_nuevos[l["nombre"]] = crear_producto(
-                    conn, l["nombre"], float(_leer_monto(str(l.get("venta") or ""))), 0)
-        items = [{"product_id": ids_nuevos[l["nombre"]] if l.get("nuevo") else int(l["id"]),
-                  "quantity": _leer_decimal(l.get("q")),
-                  "unit_price": float(_leer_monto(str(l.get("costo") or "")))}
-                 for l in lote.get("lineas", [])]
+        items = _items_del_borrador(conn, lote)
         lote_id = registrar_lote(conn, items, float(_leer_monto(str(lote.get("iva") or ""))),
                                  float(_leer_monto(str(lote.get("flete") or ""))), lote.get("factura"),
                                  _usuario_admin(conn))
@@ -321,31 +313,70 @@ def compra_nueva():
     return redirect(url_for("compras"))
 
 
+def _items_del_borrador(conn, lote):
+    """Las líneas del borrador como items del lote; crea los productos nuevos."""
+    ids_nuevos = {}
+    for l in lote.get("lineas", []):
+        if l.get("nuevo") and l["nombre"] not in ids_nuevos:
+            ids_nuevos[l["nombre"]] = crear_producto(
+                conn, l["nombre"], float(_leer_monto(str(l.get("venta") or ""))), 0)
+    return [{"product_id": ids_nuevos[l["nombre"]] if l.get("nuevo") else int(l["id"]),
+             "quantity": _leer_decimal(l.get("q")),
+             "unit_price": float(_leer_monto(str(l.get("costo") or "")))}
+            for l in lote.get("lineas", [])]
+
+
 @app.route("/compra/<int:purchase_id>", methods=["GET", "POST"])
 @requiere_ingreso
 def compra(purchase_id):
+    """La compra completa (todos los productos de su lote) para editarla."""
     conn = db()
-    c = conn.execute("""
-        SELECT pu.id, pu.date, pu.total, pu.iva, pu.shipping, pu.invoice_number, pu.lote_id,
-               pd.quantity, pd.unit_price, pd.subtotal, COALESCE(p.name, 'Producto') AS producto
-          FROM purchases pu LEFT JOIN purchase_details pd ON pd.purchase_id = pu.id
-          LEFT JOIN products p ON p.id = pd.product_id WHERE pu.id = ?""", (purchase_id,)).fetchone()
-    if c is None:
+    compras_ids = compras_del_lote(conn, purchase_id)
+    if not compras_ids:
         abort(404)
-    error = None
-    if request.method == "POST":
-        _revisar_csrf()
-        try:
-            editar_compra(conn, purchase_id, _leer_monto(request.form.get("total")),
-                          _leer_monto(request.form.get("iva")), _leer_monto(request.form.get("flete")),
-                          request.form.get("factura"))
-            conn.commit()
-            session["aviso_compra"] = "Compra actualizada."
-            return redirect(url_for("compras", mes=str(c["date"])[:7]))
-        except ValueError as e:
-            conn.rollback()
-            error = str(e)
-    return render_template("compra.html", c=c, error=error)
+    marcas = ", ".join("?" * len(compras_ids))
+    filas = conn.execute(f"""
+        SELECT pu.id, pu.date, pu.iva, pu.shipping, pu.invoice_number,
+               pd.product_id, pd.quantity, pd.unit_price, COALESCE(p.name, 'Producto eliminado') AS producto
+          FROM purchases pu LEFT JOIN purchase_details pd ON pd.purchase_id = pu.id
+          LEFT JOIN products p ON p.id = pd.product_id
+         WHERE pu.id IN ({marcas}) ORDER BY pu.id, pd.id""", tuple(compras_ids)).fetchall()
+    principal = compras_ids[0]
+    fecha = filas[0]["date"]
+    productos = [{"id": f[0], "n": f[1], "c": f[2] or 0, "s": f[3] or 0} for f in conn.execute(
+        "SELECT id, name, cost_price, stock FROM products ORDER BY name COLLATE NOCASE")]
+    editar = {"id": principal, "fecha": fecha, "productos": sum(1 for f in filas if f["product_id"])}
+
+    if request.method == "GET":
+        borrador = _json_seguro({
+            "factura": filas[0]["invoice_number"] or "",
+            "iva": str(round(sum(f["iva"] or 0 for f in filas))),
+            "flete": str(round(sum(f["shipping"] or 0 for f in filas))),
+            "lineas": [{"id": f["product_id"], "nombre": f["producto"], "q": str(f["quantity"]),
+                        "costo": str(round(f["unit_price"] or 0))} for f in filas if f["product_id"]]})
+        return render_template("compra_nueva.html", productos=_json_seguro(productos), borrador=borrador,
+                               error=None, codigo=_codigo_unico("compra_codigo"), de_pedido=None,
+                               editar=editar)
+    _revisar_csrf()
+    try:
+        lote = json.loads(request.form.get("borrador", ""))
+    except json.JSONDecodeError:
+        abort(400)
+    if not _codigo_valido("compra_codigo"):
+        return redirect(url_for("compras", mes=str(fecha)[:7]))     # doble envío: ya se guardó
+    try:
+        items = _items_del_borrador(conn, lote)
+        editar_lote(conn, principal, items, float(_leer_monto(str(lote.get("iva") or ""))),
+                    float(_leer_monto(str(lote.get("flete") or ""))), lote.get("factura"),
+                    _usuario_admin(conn))
+        conn.commit()
+    except (ValueError, KeyError, TypeError) as e:
+        conn.rollback()
+        return render_template("compra_nueva.html", productos=_json_seguro(productos),
+                               borrador=_json_seguro(lote), error=str(e),
+                               codigo=_codigo_unico("compra_codigo"), de_pedido=None, editar=editar)
+    session["aviso_compra"] = "Compra actualizada; el stock quedó ajustado."
+    return redirect(url_for("compras", mes=str(fecha)[:7]))
 
 
 @app.post("/compra/<int:purchase_id>/eliminar")
@@ -355,9 +386,9 @@ def compra_eliminar(purchase_id):
     conn = db()
     fila = conn.execute("SELECT date FROM purchases WHERE id = ?", (purchase_id,)).fetchone()
     try:
-        eliminar_compra(conn, purchase_id)
+        eliminar_lote(conn, purchase_id)
         conn.commit()
-        session["aviso_compra"] = "Compra eliminada; su cantidad se restó del stock."
+        session["aviso_compra"] = "Compra eliminada; sus cantidades se restaron del stock."
     except ValueError:
         conn.rollback()
     return redirect(url_for("compras", mes=str(fila["date"])[:7] if fila else None))
