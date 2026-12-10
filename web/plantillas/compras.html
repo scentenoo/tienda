@@ -24,8 +24,10 @@
     <div class="detalle">
       {% for i in l['items'] %}
       <div><a href="{{ url_for('compra', purchase_id=i['id']) }}">{{ i['quantity']|cantidad }} × {{ i['producto'] }} a {{ i['unit_price']|pesos }}</a>
-        <span>{{ i['total']|pesos }}</span></div>
+        <span>{{ ((i['quantity'] or 0) * (i['unit_price'] or 0))|pesos }}</span></div>
       {% endfor %}
+      {% if l['flete'] %}<div><span>Flete</span><span>{{ l['flete']|pesos }}</span></div>{% endif %}
+      {% if l['iva'] %}<div><span>IVA</span><span>{{ l['iva']|pesos }}</span></div>{% endif %}
       <div style="margin-top:6px">Toque un producto para editar o eliminar su compra.</div>
     </div>
   </details></li>

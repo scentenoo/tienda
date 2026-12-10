@@ -78,9 +78,19 @@ def editar_compra(conn, purchase_id, total, iva, flete, factura):
 
 def eliminar_compra(conn, purchase_id):
     """Como "Eliminar compra" en el PC: resta del stock lo que se había
-    sumado y borra la compra con sus detalles."""
-    if conn.execute("SELECT 1 FROM purchases WHERE id = ?", (purchase_id,)).fetchone() is None:
+    sumado y borra la compra con sus detalles. Si llevaba el flete del lote,
+    el flete pasa a otro producto del mismo lote para que no se pierda."""
+    fila = conn.execute("SELECT lote_id, shipping FROM purchases WHERE id = ?",
+                        (purchase_id,)).fetchone()
+    if fila is None:
         raise ValueError("La compra no existe")
+    lote_id, flete = fila[0], fila[1] or 0.0
+    if lote_id and flete:
+        otra = conn.execute("SELECT id FROM purchases WHERE lote_id = ? AND id != ? ORDER BY id LIMIT 1",
+                            (lote_id, purchase_id)).fetchone()
+        if otra is not None:
+            conn.execute("UPDATE purchases SET shipping = COALESCE(shipping, 0) + ?, "
+                         "total = COALESCE(total, 0) + ? WHERE id = ?", (flete, flete, otra[0]))
     restar = {}
     for pid, q in conn.execute("""
             SELECT pd.product_id, pd.quantity FROM purchase_details pd

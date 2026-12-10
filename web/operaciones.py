@@ -253,8 +253,10 @@ def compras():
     for f in filas:
         if not lotes or lotes[-1]["lote"] != f["lote"]:
             lotes.append({"lote": f["lote"], "fecha": f["date"], "factura": f["invoice_number"],
-                          "total": 0.0, "items": []})
+                          "total": 0.0, "flete": 0.0, "iva": 0.0, "items": []})
         lotes[-1]["total"] += f["total"] or 0
+        lotes[-1]["flete"] += f["shipping"] or 0
+        lotes[-1]["iva"] += f["iva"] or 0
         lotes[-1]["items"].append(f)
     anterior, siguiente = _navegacion_mes(inicio)
     return render_template("compras.html", lotes=lotes, titulo=titulo,
