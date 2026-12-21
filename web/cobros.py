@@ -29,6 +29,26 @@ def enlace_estado(client_id):
     return base.rstrip("/") + url_for("estado_publico", token=_firmas().dumps(client_id))
 
 
+def _poner_mensaje(c, ajustes):
+    c["mensaje"] = cobros.mensaje(ajustes["mensaje"], c["nombre"], c["deuda"],
+                                  enlace_estado(c["id"]), ajustes["cuenta"])
+    return c
+
+
+def cobro_del_cliente(client_id):
+    """El botón de Enviar cobro del perfil del cliente: el mismo mensaje y la
+    misma marca de enviado que en la página de Cobros. None si no debe."""
+    conn = _db_cobros()
+    ajustes = cobros.ajustes(conn)
+    toca, cobrados, sin_frecuencia = cobros.clientes(conn, date.today(), ajustes["dia_semanal"])
+    for c in toca + cobrados + sin_frecuencia:
+        if c["id"] == client_id:
+            c["marcar"] = c["frecuencia"] in cobros.FRECUENCIAS    # sin frecuencia no se anota
+            c["sin_cuenta"] = not ajustes["cuenta"]
+            return _poner_mensaje(c, ajustes)
+    return None
+
+
 @app.get("/cobros")
 @requiere_ingreso
 def cobros_pagina():
@@ -46,8 +66,7 @@ def cobros_pagina():
     # A todos se les puede enviar: también a los de hoy (llevaron más) y a
     # los que no tienen frecuencia.
     for c in toca + cobrados + sin_frecuencia:
-        c["mensaje"] = cobros.mensaje(ajustes["mensaje"], c["nombre"], c["deuda"],
-                                      enlace_estado(c["id"]), ajustes["cuenta"])
+        _poner_mensaje(c, ajustes)
     ejemplo = cobros.parte_fija(toca[0]["deuda"] if toca else 50000, "(enlace a su estado de cuenta)",
                                 ajustes["cuenta"], con_saldo="{deuda}" not in ajustes["mensaje"])
     return render_template(

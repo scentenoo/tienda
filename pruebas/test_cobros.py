@@ -25,7 +25,8 @@ ESQUEMA = """
     CREATE TABLE client_transactions (id INTEGER PRIMARY KEY, client_id INTEGER, transaction_type TEXT,
         amount REAL, description TEXT, sale_id INTEGER, created_at TEXT);
     CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price REAL, stock INTEGER);
-    CREATE TABLE sales (id INTEGER PRIMARY KEY, client_id INTEGER, total REAL, status TEXT, created_at TEXT);
+    CREATE TABLE sales (id INTEGER PRIMARY KEY, client_id INTEGER, total REAL, status TEXT, created_at TEXT,
+        adjustment_reason TEXT);
     CREATE TABLE sale_details (id INTEGER PRIMARY KEY, sale_id INTEGER, product_id INTEGER, quantity REAL,
         unit_price REAL, subtotal REAL);
 """
@@ -286,6 +287,32 @@ class Rutas(unittest.TestCase):
         with self.cliente.session_transaction() as sesion:
             sesion.clear()
         self.assertEqual(self.cliente.get("/cobros").status_code, 302)
+
+    def test_enviar_cobro_desde_el_perfil(self):
+        html = unquote(self.cliente.get("/cliente/1").get_data(as_text=True))
+        cobro = html.split('id="cobro"')[1].split("</div>")[0]
+        self.assertIn("Enviar cobro por WhatsApp", cobro)
+        self.assertIn("https://wa.me/573001234567?text=", cobro)
+        self.assertIn("Saldo pendiente: $50.000", cobro)       # el mismo mensaje de Cobros
+        self.assertIn("data-marcar", cobro)
+        # Al tocarlo se anota como en Cobros, y el perfil lo muestra
+        self.cliente.post("/cobros/enviado", data={"csrf": "c", "client_id": "1"})
+        self.assertIn("Enviados hoy (1)", self.pagina())
+        cobro = self.cliente.get("/cliente/1").get_data(as_text=True).split('id="cobro"')[1].split("</div>")[0]
+        self.assertIn("Enviar cobro de nuevo", cobro)
+        self.assertIn("Cobro enviado hoy", cobro)
+
+    def test_enviar_cobro_sin_frecuencia_ni_telefono_ni_deuda(self):
+        cobro = self.cliente.get("/cliente/2").get_data(as_text=True).split('id="cobro"')[1].split("</div>")[0]
+        self.assertIn("Enviar cobro por WhatsApp", cobro)
+        self.assertNotIn("data-marcar", cobro)                 # sin frecuencia no se anota
+        self.assertIn("No tiene frecuencia de cobro", cobro)
+        cliente(self.conn, 3, "Beto", 30000, "semanal", telefono="")
+        cobro = self.cliente.get("/cliente/3").get_data(as_text=True).split('id="cobro"')[1].split("</div>")[0]
+        self.assertIn("Sin teléfono", cobro)
+        self.assertNotIn("wa.me", cobro)
+        cliente(self.conn, 4, "Eva", 0, "semanal")
+        self.assertNotIn('id="cobro"', self.cliente.get("/cliente/4").get_data(as_text=True))
 
     def test_formulario_del_cliente_guarda_la_frecuencia(self):
         html = self.cliente.get("/cliente/1/editar").get_data(as_text=True)

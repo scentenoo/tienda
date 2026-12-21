@@ -397,10 +397,12 @@ def cliente(client_id):
          WHERE t.client_id = ? ORDER BY t.created_at DESC, t.id DESC""" + ("" if todo else " LIMIT 26"),
                                (client_id,)).fetchall()
     hay_mas = not todo and len(movimientos) > 25
+    from web.cobros import cobro_del_cliente
     return render_template("cliente.html", c=c, movimientos=movimientos[:None if todo else 25],
                            hay_mas=hay_mas, aviso=session.pop("aviso", None),
                            aviso_cliente=session.pop("aviso_cliente", None),
-                           perfil=perfil_clientes.perfil(conn, client_id))
+                           perfil=perfil_clientes.perfil(conn, client_id),
+                           cobro=cobro_del_cliente(client_id))
 
 
 @app.get("/clientes/por-pedir")
