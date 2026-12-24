@@ -93,3 +93,4 @@ si alguna reclama la suya, se quita.
 | 78.webp | Chocomalt | Rikomalt Bebida Malteada Chocolatada · Grupo San Anselmo | https://farmanselmo.com.ve/producto/principal/unica/riko-malt-uht-500ml-parmalat |
 | 79.webp | Ricomalt litro (Riko Malt 1 L, Parmalat; enviada por el dueño) | Google Imágenes | https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSZZo7l9EKe-aUm1q-90zdPD0ltq2qQ5mb-nlY2KvTulA&s=10 |
 | 80.webp | Mayonesa 910gr (Mayonesa Mavesa 910 g) | Mayonesa Mavesa 910g - Tienda TRIO Maracaibo | https://triomcbo.com/producto/mayonesa-mavesa-910g/ |
+| 21.webp | Ponche Crema (Ponche Crema tradicional Eliodoro González P., 0,75 L; recortado de la foto de la tienda el 24 de diciembre de 2026) | Ponche Crema 0.75L - Tienda TRIO | https://triomcbo.com/producto/ponche-crema-0-75l/ |
